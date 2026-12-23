@@ -694,6 +694,9 @@ def main():
 		run('git', 'apply', '--binary', PATCH_DIR / 'data-rx.patch', cwd=tree)
 		run('git', 'apply', '--binary', PATCH_DIR / 'pocsag-ric.patch', cwd=tree)
 	run('python3', tree / 'tools/i18n.py', '--sync', cwd=tree)
+	# Tactical Slate is display-only and is added after all upstream overlays.
+	run('python3', ROOT / 'tools/apply_tactical_style.py', tree, cwd=tree)
+	run('python3', tree / 'tools/i18n.py', '--sync', cwd=tree)
 	# Pack the final generated UI assets, without dropping languages or visual styles.
 	run('python3', ROOT / 'tools/pack_ui_assets.py', tree, cwd=tree)
 	run('git', 'apply', '--binary', PATCH_DIR / 'lossless-ui-decode.patch', cwd=tree)
