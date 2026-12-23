@@ -35,16 +35,89 @@ def contrast(a, b):
 
 class TacticalTests(unittest.TestCase):
     def test_enum_and_menu_append_without_reassigning(self):
-        original = patch_context("core/ui/ui_svc.h")
-        revised = module.style_enum(original)
-        self.assertEqual(revised.replace("\tUI_STYLE_TACTICAL_SLATE,\n", ""), original)
-        original = patch_context("core/ui/ui_menus.c")
-        revised = module.style_menu(original)
-        self.assertEqual(revised.replace("\tUI_STYLE_TACTICAL_SLATE,\n", "").replace(
-            '\tTRN(SET_VALUE_STYLE_TACTICAL_SLATE, "Tactical Slate"),\n', ""), original)
-        self.assertEqual(revised.count("UI_STYLE_TACTICAL_SLATE"), 1)
+        # The base palette patch contains the entire enum and menu arrays.
+        # Replay the affected hunks from BOTH later overlays, in build order.
+        def hunks(name, path):
+            patch = (PATCHES / (name + ".patch")).read_text()
+            section = next(s for s in patch.split("diff --git ") if s.startswith("a/" + path + " "))
+            for hunk in re.split(r"(?m)^@@.*@@[^\n]*\n", section)[1:]:
+                lines = hunk.splitlines()
+                yield ("\n".join(line[1:] for line in lines if line.startswith((" ", "-"))) + "\n",
+                       "\n".join(line[1:] for line in lines if line.startswith((" ", "+"))) + "\n")
+
+        def prepared(path, token):
+            original = next(new for old, new in hunks("ui-bubble-palettes", path) if token in new)
+            for name in ("ui-bubble-light-pink", "factory-centered-scroll"):
+                for old, new in hunks(name, path):
+                    if old in original:
+                        if (name == "factory-centered-scroll" and path.endswith("ui_menus.c")
+                                and old == "#endif\n};\n" and original.count(old) == 2
+                                and "UI_STYLE_FACTORY_CENTERED," in new):
+                            # This hunk targets v_style; the immediately following
+                            # identical context targets n_style.
+                            original = original.replace(old, new, 1)
+                        else:
+                            original = module.once(original, old, new, name)
+            return original
+
+        enum = prepared("core/ui/ui_svc.h", "UI_STYLE_COUNT };")
+        menu = prepared("core/ui/ui_menus.c", "static const int16_t v_style[]")
+        self.assertIn("UI_STYLE_FACTORY_CENTERED,\n\tUI_STYLE_COUNT", enum)
+        self.assertIn('TRX(SET_VALUE_STYLE_FACTORY_CENTERED, "Factory Centered"),', menu)
+        revised_enum = module.style_enum(enum)
+        revised_menu = module.style_menu(menu)
+        self.assertEqual(revised_enum.replace("#if CONFIG_UI_BUBBLES\n\tUI_STYLE_TACTICAL_SLATE,\n#endif\n", ""), enum)
+        self.assertEqual(revised_menu.replace("#if CONFIG_UI_BUBBLES\n\tUI_STYLE_TACTICAL_SLATE,\n#endif\n", "").replace(
+            '#if CONFIG_UI_BUBBLES\n\tTRN(SET_VALUE_STYLE_TACTICAL_SLATE, "Tactical Slate"),\n#endif\n', ""), menu)
         with self.assertRaises(ValueError):
-            module.style_menu(revised)
+            module.style_menu(revised_menu)
+
+        # Compile the actual enum and both menu arrays, with bubbles on and off.
+        old_enum = re.search(r"enum \{.*?UI_STYLE_COUNT \};", enum, re.S).group()
+        old_enum = re.sub(r"\bUI_STYLE_", "OLD_STYLE_", old_enum)
+        new_enum = re.search(r"enum \{.*?UI_STYLE_COUNT \};", revised_enum, re.S).group()
+        arrays = revised_menu[revised_menu.index("static const int16_t v_style[]"):
+                              revised_menu.index("static const int16_t v_theme[]")]
+        # Remove outer CONFIG_UI_KAWAII closing directive; the inner guards are retained.
+        arrays = arrays.rsplit("#endif", 1)[0]
+        names = re.findall(r"\bOLD_STYLE_[A-Z_]+", old_enum)
+        names = list(dict.fromkeys(n for n in names if n != "OLD_STYLE_COUNT"))
+        harness = """#include <stdint.h>
+#include <assert.h>
+#include <string.h>
+#define UI_STYLE_DEFAULT 0
+#define TRN(id,label) label
+#define TRX(id,label) label
+typedef const char *tr_id_t;
+""" + old_enum + "\n" + new_enum + "\n" + arrays + "\n"
+        for name in names:
+            if name.startswith("OLD_STYLE_BUBBLE_"):
+                harness += "#if CONFIG_UI_BUBBLES\n"
+            harness += f"_Static_assert((int){name}==(int){name.replace('OLD_STYLE_', 'UI_STYLE_')}, \"saved ID changed\");\n"
+            if name.startswith("OLD_STYLE_BUBBLE_"):
+                harness += "#endif\n"
+        harness += """int main(void) {
+    unsigned n = sizeof v_style / sizeof v_style[0];
+    assert(n == sizeof n_style / sizeof n_style[0]);
+#if CONFIG_UI_BUBBLES
+    assert(UI_STYLE_TACTICAL_SLATE == OLD_STYLE_COUNT);
+    assert(n == OLD_STYLE_COUNT + 1 && v_style[n-1] == UI_STYLE_TACTICAL_SLATE);
+    assert(strcmp(n_style[n-1], "Tactical Slate") == 0);
+#else
+    assert(n == OLD_STYLE_COUNT && v_style[n-1] == UI_STYLE_FACTORY_CENTERED);
+#endif
+    return 0;
+}
+"""
+        # The two different enum types are intentionally compared as integer IDs.
+        harness = harness.replace("UI_STYLE_TACTICAL_SLATE == OLD_STYLE_COUNT", "(int)UI_STYLE_TACTICAL_SLATE == (int)OLD_STYLE_COUNT")
+        with tempfile.TemporaryDirectory() as tmp:
+            c, exe = Path(tmp) / "menu.c", Path(tmp) / "menu"
+            c.write_text(harness)
+            for enabled in (0, 1):
+                subprocess.run(["cc", "-std=c11", "-Wall", "-Wextra", "-Werror",
+                                f"-DCONFIG_UI_BUBBLES={enabled}", str(c), "-o", str(exe)], check=True)
+                subprocess.run([str(exe)], check=True)
 
     def test_patched_renderer_and_test_registration(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -64,11 +137,14 @@ class TacticalTests(unittest.TestCase):
         # Independently compile the real modified palette + panel primitives in a tiny host harness.
         palette = modified[modified.index("static void cu_pal(void)"):modified.index("// ---- drawing primitives")]
         panel = modified[modified.index("static int cu_isqrt"):modified.index("// An outlined bubble")]
-        style_names = list(dict.fromkeys(re.findall(r"UI_STYLE_[A-Z_]+", palette + panel)))
+        selector = modified[modified.index("static bool custom_ui_enabled(void)"):modified.index("#define cu_p")]
+        # Enumerate the actual order, not occurrence order in the renderer.
+        style_names = "UI_STYLE_BUBBLE_PINK UI_STYLE_RADIOFOUNDRY UI_STYLE_CENTERED UI_STYLE_FACTORY UI_STYLE_PINK UI_STYLE_BUBBLE_TAN UI_STYLE_BUBBLE_OLIVE UI_STYLE_BUBBLE_NAVY UI_STYLE_BUBBLE_DARK UI_STYLE_BUBBLE_PURPLE UI_STYLE_BUBBLE_BLUE UI_STYLE_BUBBLE_GRAY UI_STYLE_BUBBLE_GREEN UI_STYLE_BUBBLE_SKY UI_STYLE_BUBBLE_LIGHT_PINK UI_STYLE_FACTORY_CENTERED UI_STYLE_TACTICAL_SLATE".split()
         palette_members = sorted(set(re.findall(r"cu_p\.([a-z_]+)", palette)))
         harness = r"""
 #include <stdint.h>
 #include <assert.h>
+#include <stdbool.h>
 typedef uint16_t color_t;
 #define RGB565(r,g,b) ((color_t)((((r)>>3)<<11)|(((g)>>2)<<5)|((b)>>3)))
 #define CU_WHITE RGB565(255,255,255)
@@ -84,9 +160,11 @@ static void gfx_fill(int x,int y,int w,int h,color_t c) {
   (void)c; assert(x>=0 && y>=0 && w>=0 && h>=0 && x+w<=220 && y+h<=310); fills++;
 }
 """
-        harness += palette + panel + """
+        harness += "enum { UI_THEME_DARK, UI_THEME_LIGHT }; static int ui_theme; static bool ui_style_available(void) { return true; }\n"
+        harness += selector + palette + panel + """
 int main(void) {
-  ui_style=UI_STYLE_TACTICAL_SLATE; cu_pal();
+  ui_style=UI_STYLE_FACTORY_CENTERED; assert(!custom_ui_enabled());
+  ui_style=UI_STYLE_TACTICAL_SLATE; assert(custom_ui_enabled()); cu_pal();
   assert(cu_p.paper==RGB565(16,27,35));
   assert(cu_p.box==RGB565(37,57,71));
   assert(cu_p.sel==RGB565(218,226,189));

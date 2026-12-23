@@ -34,21 +34,27 @@ def once(source: str, old: str, new: str, label: str) -> str:
 
 
 def style_enum(text: str) -> str:
-    return once(text, "\tUI_STYLE_BUBBLE_LIGHT_PINK,\n#endif\n\tUI_STYLE_COUNT",
-                "\tUI_STYLE_BUBBLE_LIGHT_PINK,\n\tUI_STYLE_TACTICAL_SLATE,\n#endif\n\tUI_STYLE_COUNT", "style enum")
+    # Factory Centered was appended after the Bubble block by a later overlay.
+    # Append Slate after it, retaining ALL prior stored numeric IDs.
+    return once(text, "\tUI_STYLE_FACTORY_CENTERED,\n\tUI_STYLE_COUNT",
+                "\tUI_STYLE_FACTORY_CENTERED,\n#if CONFIG_UI_BUBBLES\n"
+                "\tUI_STYLE_TACTICAL_SLATE,\n#endif\n\tUI_STYLE_COUNT", "style enum")
 
 
 def style_menu(text: str) -> str:
-    text = once(text, "\tUI_STYLE_BUBBLE_LIGHT_PINK,\n#endif\n};",
-                "\tUI_STYLE_BUBBLE_LIGHT_PINK,\n\tUI_STYLE_TACTICAL_SLATE,\n#endif\n};", "style value")
-    return once(text, '\tTRN(SET_VALUE_STYLE_BUBBLE_LIGHT_PINK, "Light Pink"),',
-                '\tTRN(SET_VALUE_STYLE_BUBBLE_LIGHT_PINK, "Light Pink"),\n'
-                '\tTRN(SET_VALUE_STYLE_TACTICAL_SLATE, "Tactical Slate"),', "style label")
+    text = once(text, "\tUI_STYLE_FACTORY_CENTERED,\n};",
+                "\tUI_STYLE_FACTORY_CENTERED,\n#if CONFIG_UI_BUBBLES\n"
+                "\tUI_STYLE_TACTICAL_SLATE,\n#endif\n};", "style value")
+    return once(text, '\tTRX(SET_VALUE_STYLE_FACTORY_CENTERED, "Factory Centered"),\n};',
+                '\tTRX(SET_VALUE_STYLE_FACTORY_CENTERED, "Factory Centered"),\n'
+                '#if CONFIG_UI_BUBBLES\n'
+                '\tTRN(SET_VALUE_STYLE_TACTICAL_SLATE, "Tactical Slate"),\n#endif\n};', "style label")
 
 
 def style_renderer(text: str) -> str:
-    text = once(text, "ui_style <= UI_STYLE_BUBBLE_LIGHT_PINK",
-                "ui_style <= UI_STYLE_TACTICAL_SLATE", "style enable range")
+    text = once(text, "ui_style <= UI_STYLE_BUBBLE_LIGHT_PINK))",
+                "ui_style <= UI_STYLE_BUBBLE_LIGHT_PINK) || ui_style == UI_STYLE_TACTICAL_SLATE)",
+                "style enable range")
     text = once(text, "\tcase UI_STYLE_BUBBLE_LIGHT_PINK:\n",
                 PALETTE + "\tcase UI_STYLE_BUBBLE_LIGHT_PINK:\n", "palette")
     # Industrial panels with subtle corners; retain small control/icon geometry.
